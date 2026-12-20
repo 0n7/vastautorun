@@ -7,13 +7,14 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
-from telegram_ui import BotError, Telegram, PRESETS, MODEL, btn, code, profile, send, sync_commands, view
+from telegram_ui import BotError, Telegram, STEPS, PRESETS, MODEL, btn, code, profile, send, sync_commands, view, setup_demo
 
 ROOT=Path(__file__).resolve().parent
 HOME=Path('/workspace/siphon-uncensored/aurora')
@@ -61,8 +62,60 @@ def route(update,group,owner,username):
     if cmd not in (['start','status','help','api']+(['config','control','rotate','bench','demo'] if admin else [])):return None
     return admin,{'start':'home','status':'home','bench':'ask.bench','rotate':'ask.rotate'}.get(cmd,cmd),parts[1:],None
 
+def instance():
+    value=env('CONTAINER_ID') or env('VAST_CONTAINERLABEL') or env('HOSTNAME')
+    return re.sub('[^A-Za-z0-9.-]','',value)[:28] or 'GPU'
+
+def install_progress(lines,start,first,rc=None):
+    times=[]
+    n=0
+    details=['Подготовка установщика','Проверка RTX 5090 и портов','Подготовка окружения Python',
+             'Проверка исходников Siphon','Подключение NVRTC','Чтение индекса весов',
+             'Загрузка модели в VRAM','Пробный запрос к модели','Проверка ключей и API']
+    detail=details[0]
+    for line in lines:
+        m=re.match(r'^\s*([◇✓×])\s+0([1-8])/08\s+',line)
+        if m:
+            n=int(m[2])
+            detail=details[n]
+            if m[1]=='✓':
+                seconds=re.search(r'([0-9.]+) s\s*$',line)
+                times.append(float(seconds[1]) if seconds else 0)
+                detail='Этап завершён'
+        elif line.startswith('::glimmer::'):
+            detail=line[11:][:48]
+    p=dict(stage=n,completed=len(times),times=times,first=first,failed=rc not in (None,0),
+           elapsed=max(0,int(time.monotonic()-start)),detail=detail)
+    if n==5 and len(times)<5 and rc is None:
+        data=read(HOME/'transfer',{})
+        folder=data.get('folder','')
+        if folder in ('Muse-Glimmer-1.5-30B-Uncensored-NVFP4','Muse-Glimmer-1.5-30B-NVFP4-assistant') and data.get('bytes',0)>0:
+            root=HOME.parent/folder
+            total=data['bytes']
+            current=data.get('verified',0)
+            verify=data.get('mode')=='SHA-256'
+            if not verify:
+                current=0
+                for f in [*root.glob('model*.safetensors'),*root.glob('.cache/huggingface/download/*.incomplete')]:
+                    try:
+                        stat=f.stat()
+                        current+=min(stat.st_size,stat.st_blocks*512)
+                    except OSError:pass
+            current=min(total,current)
+            label='Glimmer 30B' if data['label']=='30B' else 'DFlash-2'
+            p.update(detail=label+(' · проверка SHA-256' if verify else ' · загрузка'),
+                     amount=('' if verify else '≈ ')+f'{current/2**30:.2f} / {total/2**30:.2f} GiB',
+                     ratio=current/total)
+    if p['failed']:
+        p['detail']='Сбой · '+(STEPS[n-1] if n else 'подготовка')
+    elif rc==0:p['detail']='Локальный API проверен'
+    return p
+
 class Service:
     def __init__(self):
+        self.boot_start=time.monotonic()
+        self.report=None
+        self.first=not (STORE/'installed.json').exists()
         self.busy=''
         self.result=''
         self.generation=0
@@ -101,6 +154,11 @@ class Service:
                 argv=[CTL,'profile','--batch',str(cfg['streams']),'--context',str(cfg['context']),'--output',str(cfg['output'])]
             elif action=='rotate':argv=[CTL,'rotate','friend']
             else:argv=[CTL,action]
+            if action=='install':
+                self.first=not (STORE/'installed.json').exists()
+                self.report=None
+                self.boot_start=time.monotonic()
+                (STORE/'action.log').write_text('')
             self.busy=action
             self.result=''
             self.generation+=1
@@ -110,6 +168,12 @@ class Service:
         try:
             safe={k:v for k,v in os.environ.items() if not k.startswith(('TG_','TELEGRAM_','GITHUB_','VAST_API_'))}
             safe.update(PYTHONUNBUFFERED='1',NO_COLOR='1')
+            safe['GLIMMER_EVENTS']='1'
+            if action=='install':
+                (STORE/'action.log').write_text('::glimmer::Ожидание драйвера NVIDIA\n')
+                for _ in range(30):
+                    if shutil.which('nvidia-smi') and subprocess.run(['nvidia-smi','-L'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=8,env=safe).stdout.strip():break
+                    time.sleep(2)
             with (STORE/'action.log').open('w') as out:
                 rc=subprocess.call(argv,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL if action=='rotate' else out,
                                    stderr=subprocess.STDOUT,cwd=ROOT,env=safe)
@@ -129,7 +193,12 @@ class Service:
                             if found:self.result='Бенчмарк · '+found[1]+' ток/с с задержкой'
                 if rc and any('восстановлен' in v for v in last_lines(STORE/'action.log')):self.result='Включён прежний профиль.'
                 if rc and any('активные запросы' in v for v in last_lines(STORE/'action.log')):self.result='Идёт генерация. Попробуйте позже.'
-                if action=='install':self.manager=None;self.meter=None
+                if action=='install':
+                    self.manager=None;self.meter=None
+                    self.report=install_progress(last_lines(STORE/'action.log'),self.boot_start,self.first,rc)
+                    if rc==0:
+                        self.wanted=True
+                        with contextlib.suppress(OSError):save(STORE/'installed.json',{'at':int(time.time())})
                 self.busy=''
                 self.last_check=0
                 self.generation+=1
@@ -138,16 +207,13 @@ class Service:
             phase='Остановлено' if not self.wanted else 'API не отвечает'
             if self.busy:phase='Выполняется · '+ACTIONS.get(self.busy,'Смена профиля')
             cfg=read(HOME/'profile.json',dict(streams=1,context=524288,output=0))
-            s=dict(**cfg,ip=self.public_ip,port=self.port,ok=False,phase=phase)
+            s=dict(**cfg,ip=self.public_ip,port=self.port,ok=False,phase=phase,instance=instance())
             if self.busy=='install':
-                for line in reversed(last_lines(STORE/'action.log')):
-                    step=re.search(r'(0[1-8])/08',line)
-                    if step:
-                        titles=['Видеокарта и порты','Зависимости','Сборка Siphon','Библиотеки CUDA','Веса и проверка SHA-256','Запуск модели','Проверка генерации','Проверка API']
-                        i=int(step[1])
-                        s['progress']='▰'*i+'▱'*(8-i)+'  '+str(i)+'/8  '+titles[i-1]
-                        break
+                s['install']=install_progress(last_lines(STORE/'action.log'),self.boot_start,self.first)
                 return s
+            if self.report:
+                s['report']=self.report
+                if self.report['failed']:s['install']=self.report
             try:
                 self.load()
                 m=self.manager
@@ -178,7 +244,9 @@ class Controller:
         self.pending={}
         self.session=secrets.token_hex(4)
         self.cool={}
-        self.board=read(STORE/'board.json',{}).get(str(group))
+        self.board_key=f'{group}/{username}/{instance()}'
+        saved=read(STORE/'board.json',{})
+        self.board=saved.get(self.board_key) or saved.get(str(group))
         self.update_at=0
         self.last=None
         self.notice=-1
@@ -187,12 +255,15 @@ class Controller:
         now=time.monotonic()
         generation=self.svc.generation
         s=self.svc.snapshot()
-        current=(generation,s['ok'],s.get('progress'),s['ip'],s['port'],s['streams'],s['context'],s['output'])
-        if force or ((self.last!=current or (s['ok'] and now-self.last_sent>=180)) and now>=self.update_at):
+        p=s.get('install') or {}
+        running=bool(p and not p['failed'])
+        current=(generation,s['ok'],p.get('stage'),p.get('completed'),p.get('detail'),p.get('amount'),p.get('failed'),s['ip'],s['port'],s['streams'],s['context'],s['output'])
+        due=(now-self.last_sent >= (15 if running else 180)) and (running or s['ok'])
+        if force or ((self.last!=current or due) and (now>=self.update_at or self.last is None or generation!=self.last[0])):
             msg=send(self.api,self.group,view(s,prefix=self.session),self.board)
             self.board=msg['message_id']
-            save(STORE/'board.json',{str(self.group):self.board})
-            self.last=current;self.update_at=now+8;self.last_sent=now
+            save(STORE/'board.json',{self.board_key:self.board})
+            self.last=current;self.update_at=now+4;self.last_sent=now
         if self.svc.result and self.notice!=generation and not self.svc.busy:
             self.notice=generation
             send(self.api,self.owner,view(s,'home',True,prefix=self.session,note=self.svc.result))
@@ -204,7 +275,7 @@ class Controller:
         warn={'rotate':'Старый групповой ключ перестанет работать.','bench':'Будут отправлены два тестовых запроса.',
               'stop':'Аренда Vast продолжит тарифицироваться.','install':'Будет проверена установка и перезапущен шлюз.',
               'start':'Запустить модель и проверить API?'}.get(action,'API будет недоступен во время перезапуска.')
-        return dict(text='🌸 <b>'+title+'?</b>\n\n'+summary+warn+'\nПодтверждение действует 75 секунд.',parse_mode='HTML',
+        return dict(text='<b>GLIMMER  /  '+title+'?</b>\n\n'+summary+warn+'\nПодтверждение действует 75 секунд.',parse_mode='HTML',
                     reply_markup={'inline_keyboard':[[btn('✓ Подтвердить',self.session+':go.'+nonce),btn('Отмена',self.session+':cancel')]]})
     def event(self,u):
         cq=u.get('callback_query',{})
@@ -222,17 +293,26 @@ class Controller:
         if cq:
             prefix,_,action=action.partition(':')
             if prefix=='demo':
-                send(self.api,chat,view({},'config' if admin else 'home',admin,True,'demo',note='Демо. Для реальной панели отправьте /start.'),mid)
+                allowed=['home','api','help','report']+(['config','control'] if admin else [])
+                tab=action if action in allowed else 'home'
+                send(self.api,chat,view(setup_demo() if tab=='report' else {},tab,admin,True,'demo',note='Для настоящей панели отправьте /start.'),mid)
                 return
             if prefix!=self.session:
                 if mid!=self.board:mid=None
                 action='home'
-        if not admin and action not in ('home','api','help'):return
+        if not admin and action not in ('home','api','help','report'):return
         if mid==self.board and action!='home':mid=None
         s=self.svc.snapshot(force=action in ('home','api'))
+        if not admin and action=='home' and self.board and (mid==self.board or (mid is None and s.get('install'))):
+            self.card(force=True)
+            return
         note=''
         page=None
-        if action=='demo':page=view({},'config',True,True,'demo')
+        if action=='report':
+            s['install']=s.get('report') or s.get('install')
+            if not s['install']:action='home'
+            else:page=view(s,'report',admin,prefix=self.session)
+        if action=='demo':page=view({},'home',True,True,'demo')
         elif action=='config' and args:
             try:page=self.confirm('profile',parse_config(args))
             except ValueError:note='Формат /config 2 524288 32768 · 1–128 потоков, 2048–1048576 контекст, ответ меньше контекста.'
@@ -267,8 +347,18 @@ def main():
     group=int(env('TG_GROUP_ID','0'));owner=int(env('TG_ADMIN_ID','0'))
     if not token or group>=0 or owner<=0:raise SystemExit('Set TG_BOT_TOKEN, TG_GROUP_ID and TG_ADMIN_ID')
     service=Service()
-    service.launch('install')
+    # Give Telegram the first status before the installer. Continue even if Telegram is down.
     api=Telegram(token)
+    service.busy='install'
+    (STORE/'action.log').write_text('')
+    def initiate():
+        with service.guard:
+            if service.generation==0:
+                service.busy=''
+                service.launch('install')
+    fallback=threading.Timer(20,initiate)
+    fallback.daemon=True
+    fallback.start()
     while True:
         try:
             me=api('getMe')
@@ -280,6 +370,11 @@ def main():
             log(e)
             time.sleep(max(20,e.wait))
     ctl=Controller(api,group,owner,me['username'],service)
+    try:ctl.card(force=True)
+    except BotError as e:log(e)
+    finally:
+        fallback.cancel()
+        initiate()
     try:sync_commands(api,group,owner,clean=env('TG_CLEAN_COMMANDS')=='1')
     except BotError as e:log(e)
     offset=read(STORE/'offset.json',{}).get(str(me['id']),0)
@@ -290,7 +385,7 @@ def main():
             except BotError as e:
                 if e.code==429:raise
                 log(e)
-            events=api('getUpdates',offset=offset,timeout=5,allowed_updates=['message','callback_query'])
+            events=api('getUpdates',offset=offset,timeout=2 if service.busy=='install' else 5,allowed_updates=['message','callback_query'])
             for event in events:
                 offset=event['update_id']+1
                 save(STORE/'offset.json',{str(me['id']):offset})

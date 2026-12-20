@@ -166,7 +166,17 @@ def show_address():
         say('Vast → IP & Port Info → найдите внешний порт для 10100/tcp.','221')
         say('Запишите адрес командой  siphonctl address --ip IP --port ПОРТ','221')
     say('Модель    '+ID,'147')
+def phase(text):
+    if os.getenv('GLIMMER_EVENTS')=='1':print('::glimmer::'+text,flush=True)
 def packages(env):
+    if env.get('GLIMMER_EVENTS')=='1' and (not Path('/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf').exists() or
+        sp.call(['/usr/bin/python3','-I','-c','from PIL import Image,ImageDraw,ImageFont'],stderr=sp.DEVNULL)):
+        phase('Установка шрифтов для Telegram')
+        try:
+            run('apt-get','-o','Acquire::Retries=2','update',env=env,umask=0o022)
+            run('apt-get','install','-y','--no-install-recommends','python3-pil','fonts-dejavu-core',env=env,umask=0o022)
+        except RuntimeError:phase('Telegram · текстовый режим')
+    phase('Системные пакеты Ubuntu')
     needed={'git':'git','curl':'curl','gcc':'build-essential','g++':'build-essential','make':'build-essential',
             'pkg-config':'pkg-config','cmake':'cmake','unzip':'unzip','tar':'tar','xz':'xz-utils'}
     missing={v for k,v in needed.items() if not shutil.which(k,path=env['PATH'])}
@@ -178,6 +188,7 @@ def packages(env):
         run('apt-get','-o','Acquire::Retries=3','install','-y','--no-install-recommends',*sorted(missing),env=env,umask=0o022)
     if not PYTHON.is_file() or sp.call([PYTHON,'-I','-m','pip','--version'],stdout=sp.DEVNULL,stderr=sp.DEVNULL):
         run('/usr/bin/python3','-I','-m','venv',CTL/'venv',env=env)
+    phase('Установка зависимостей Python')
     check='import aiohttp, huggingface_hub, hf_xet; from aiohttp import web; assert tuple(map(int,aiohttp.__version__.split(".")[:2])) >= (3,12)'
     if sp.call([PYTHON,'-I','-c',check],stderr=sp.DEVNULL):
         run(PYTHON,'-I','-m','pip','install','--retries','5','--timeout','90','aiohttp>=3.12,<4','huggingface_hub>=0.34,<2','hf-xet>=1.1',env=env)
@@ -191,19 +202,23 @@ def build(env):
         if shutil.disk_usage(D).free<36*2**30:fail('Для установки с нуля освободите минимум 36 GiB на /workspace')
         if src.exists() and any(src.iterdir()):fail('Каталог engine не пуст. Его содержимое сохранено.')
         with tempfile.TemporaryDirectory(dir=CTL) as tmp:
+            phase('Загрузка исходников Siphon')
             run('git','clone','--filter=blob:none','--no-checkout','https://github.com/hxyulin/siphon-engine.git',tmp,env=env)
             run('git','-C',tmp,'checkout','--detach',ENGINE_REV,env=env)
             os.replace(tmp,src)
     rev=command(['git','-C',src,'rev-parse','HEAD'])
     if not rev.startswith(ENGINE_REV):fail('Другая ревизия в engine. Существующий репозиторий сохранён. Ожидается '+ENGINE_REV)
     if not BIN.is_file():
+        phase('Загрузка модулей Siphon')
         run('git','-C',src,'submodule','update','--init','--recursive',env=env)
         for exe,url,opts in [('cargo/bin/rustup','https://sh.rustup.rs',['-y','--no-modify-path','--profile','minimal','--default-toolchain','stable']),
                              ('pixi/bin/pixi','https://pixi.sh/install.sh',[])]:
             if not (D/exe).is_file():
+                phase('Загрузка '+Path(exe).name)
                 init=CTL/(Path(exe).name+'-init.sh')
                 run('curl','-fsSL','--proto','=https','--proto-redir','=https','--retry','5',url,'-o',init,env=env)
                 run('bash',init,*opts,env=env)
+        phase('Сборка Siphon · Rust / CUDA')
         run(D/'pixi/bin/pixi','run','cargo','build','--release','-p','siphon-cli',cwd=src,env=env)
     write(CTL/'revision',rev+'\n')
 def cuda_env(card,install=False):
@@ -214,6 +229,7 @@ def cuda_env(card,install=False):
                      for f in root.rglob('libnvrtc.so.13*') if f.is_file()),None)
     lib=library()
     if not lib and install:
+        phase('Загрузка библиотеки NVRTC')
         run(PYTHON,'-I','-m','pip','install','nvidia-cuda-nvrtc>=13.5,<13.6',env=env)
         lib=library()
     if not lib:fail('Не найдена libnvrtc.so.13. Повторите install.')
@@ -1201,9 +1217,11 @@ def main():
         (CTL/'transfer').unlink(missing_ok=True)
         with step('Uncensored NVFP4 и DFlash-2 · загрузка и SHA-256',5):
             if running:
+                phase('Использую загруженные веса')
                 for name in (MODEL,DRAFT):
                     if not (D/name/'.verified-revision').exists():fail('Нет отметки проверки '+name)
             else:
+                phase('Проверка файлов Hugging Face')
                 run(PYTHON,'-I',CTL/'manager.py','_weights',env=env)
         if running:say('Движок уже работает. Используются ранее проверенные веса.','147')
         for who in ['owner','friend']:

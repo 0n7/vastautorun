@@ -98,4 +98,67 @@ class Cases(unittest.TestCase):
         self.event(self.ctl.session+':ask.shell')
         self.assertFalse(self.stub.calls)
         self.assertFalse(self.ctl.pending)
+    def test_one_board_for_whole_boot(self):
+        s=self.stub.state
+        s.update(ok=False,install=setup_demo(1,0)['install'])
+        self.ctl.card()
+        first=self.ctl.board
+        for n in range(2,9):
+            s['install']=setup_demo(n,n*15)['install']
+            self.ctl.card(force=True)
+            item=self.stub.messages[-1][1]
+            self.assertEqual(item['message_id'],first)
+            for name in STEPS[:n]:self.assertIn(name,item['text'])
+            self.assertNotIn('demo-only',item['text'])
+        s['ok']=True
+        s['report']=s.pop('install')
+        s['report'].update(completed=8,detail='Готово')
+        self.ctl.card(force=True)
+        self.assertEqual(sum(m=='sendMessage' for m,d in self.stub.messages),1)
+        self.assertEqual(self.ctl.board,first)
+        self.assertIn('8/8',self.stub.messages[-1][1]['text'])
+        self.ctl=bot.Controller(self.stub,ROOM,ADMIN,'glimmer_bot',self.stub)
+        self.ctl.card()
+        self.assertEqual(self.ctl.board,first)
+    def test_failure_preserves_completed_steps(self):
+        p=bot.install_progress(['  ✓  01/08  GPU   1.2 s','  ◇  02/08  Python','  ×  02/08  Python  12.7 s','SECRET=hidden'],time.monotonic(),True,1)
+        self.assertEqual(p['times'],[1.2])
+        self.assertTrue(p['failed'])
+        self.assertNotIn('SECRET',str(p))
+        self.assertIn('Зависимости',p['detail'])
+    def test_download_and_verification(self):
+        old=bot.HOME
+        self.addCleanup(setattr,bot,'HOME',old)
+        bot.HOME=bot.STORE
+        bot.save(bot.HOME/'transfer',dict(mode='SHA-256',folder='Muse-Glimmer-1.5-30B-Uncensored-NVFP4',label='30B',verified=2**30,bytes=4*2**30))
+        p=bot.install_progress([' ◇  05/08  Test'],time.monotonic(),True)
+        self.assertEqual(p['ratio'],0.25)
+        self.assertIn('1.00 / 4.00',p['amount'])
+    def test_render_all(self):
+        try:import PIL
+        except ImportError:self.skipTest('Pillow optional')
+        for item in (demo_data(),setup_demo(),setup_demo(8,601),setup_demo(0,0)):
+            for tab in ('home','api','control','config','help'):
+                page=view(item,tab,True)
+                self.assertNotIn(item['key'],page['_visual'][0].values())
+                data=render(*page['_visual'][:3])
+                self.assertTrue(data.startswith(b'\x89PNG'))
+                self.assertLess(len(page['_visual'][3]),1024)
+    def test_no_duplicate_when_telegram_rejects_edit(self):
+        events=[]
+        def broken(method,**data):
+            events.append(method)
+            raise BotError(method,400,'bad markup')
+        with self.assertRaises(BotError):send(broken,ROOM,view(demo_data()),7)
+        self.assertEqual(events,['editMessageText'])
+    def test_promote_text_to_media_without_sending(self):
+        class Fake(Telegram):
+            def __call__(self,method,**kw):return method,kw
+        from unittest.mock import patch
+        with patch('telegram_ui.render',return_value=b'png'):
+            action,data=send(Fake('test'),ROOM,view(demo_data()),12)
+            self.assertEqual(action,'editMessageMedia')
+            self.assertEqual(data['message_id'],12)
+            self.assertEqual(data['_png'],b'png')
+            self.assertNotIn('demo-only',str(data))
 if __name__=='__main__':unittest.main()

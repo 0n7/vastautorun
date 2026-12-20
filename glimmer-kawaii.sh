@@ -1033,6 +1033,8 @@ def discard(p):
 def start_model(card):
     kind,pid=role(LOCAL)
     if kind=='siphon':
+        if '--vision' not in cmdline(pid):
+            fail('Siphon запущен без Vision. Для включения выполните siphonctl restart.')
         api(LOCAL)
         return False
     if kind:fail('Локальный порт занят')
@@ -1041,10 +1043,10 @@ def start_model(card):
         if not (D/name/'.verified-revision').exists():fail('Сначала выполните install')
     env=cuda_env(card)
     helptext=command([BIN,'serve','--help'],env=env)
-    for f in ['--drafter','--kv','--streams','--context','--port']:
+    for f in ['--vision','--drafter','--kv','--streams','--context','--port']:
         if f not in helptext:fail('Отсутствует параметр '+f)
     cfg=config()
-    argv=[BIN,'serve',D/MODEL,'--drafter',D/DRAFT,'--kv','nvfp4','--context',str(cfg['context']),
+    argv=[BIN,'serve',D/MODEL,'--vision','--drafter',D/DRAFT,'--kv','nvfp4','--context',str(cfg['context']),
            '--streams',str(cfg['streams']),'--port',str(LOCAL)]
     if '--host' in helptext:argv.extend(['--host','127.0.0.1'])
     for attempt in (1,2):
@@ -1176,6 +1178,9 @@ def main():
     if a=='status':
         for port in [LOCAL,PUBLIC]:
             kind,pid=role(port)
+            if kind=='siphon':
+                vision='--vision' in cmdline(pid)
+                say('Vision · --vision включён' if vision else 'Vision · выключен','121' if vision else '221')
             say(f'{port}   {kind} · PID {pid}' if pid else f'{port}   выключен','121' if pid else '221')
         show_address()
         say(command(['nvidia-smi','--query-gpu=name,memory.used,memory.free,utilization.gpu','--format=csv,noheader']))

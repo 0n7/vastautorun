@@ -1,6 +1,8 @@
 # Glimmer / Telegram Console
 
 Автозапуск Siphon 0.3.1, Muse Glimmer 1.5 30B Uncensored NVFP4 и DFlash-2 с HTTP API, терминальной панелью и ботом. Рассчитано на один Ubuntu-контейнер Vast с RTX 5090, Python 3.10+, curl и драйвером с поддержкой CUDA 13. Для сборки желательны 100–150 ГБ на диске. Начальный профиль Solo задаёт один поток и контекст 524 288.
+Все профили запускают Siphon с `--vision` для приёма изображений. Проверьте флаг командой `siphonctl status`. Для перехода со старой версии замените url и sha ниже в шаблоне Vast. Если обновляете установщик на работающем сервере, выполните `bash glimmer-kawaii.sh restart` после завершения активных запросов.
+
 
 ## Запуск
 
@@ -17,8 +19,8 @@ nohup bash -c '
 set -eu
 umask 077
 cd /workspace
-url=https://raw.githubusercontent.com/0n7/vastautorun/f806316f7b443f109a894668103d711ddf38ec49/onstart.sh
-sha=251307b3b5654d604903aece563f5b45a4f837acc5e379ae5f6b8c693f9fce2a
+url=https://raw.githubusercontent.com/0n7/vastautorun/f3348d92cfbc36317f7b3eb61118d236c399d9fd/onstart.sh
+sha=24a974e76c89e6b3a7089d2010241f0c0ed2c2c6ef3c6626f51b58fc67008397
 f=/workspace/.glimmer-boot-$sha.sh
 if ! echo "$sha  $f" | sha256sum -c --status 2>/dev/null; then
   curl -fsSL --retry 5 --max-time 90 "$url" -o "$f.tmp"

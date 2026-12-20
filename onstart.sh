@@ -19,7 +19,7 @@ flock -n 9 || { echo 'Bootstrap already active'; exit 0; }
 if [[ ! -x /usr/bin/python3 ]] || ! command -v curl >/dev/null; then
   (umask 022; apt-get -o Acquire::Retries=3 update; apt-get install -y curl ca-certificates python3)
 fi
-base=https://raw.githubusercontent.com/0n7/vastautorun/6ba5543524f468459edcad08cc91b38badb665bb
+base=https://raw.githubusercontent.com/0n7/vastautorun/b57ef56762709d2fca1491580658fb27755d03b1
 tmp=$(mktemp -d "$root/.stage.XXXXXX")
 trap 'rm -f "$tmp/glimmer-kawaii.sh" "$tmp/bot.py" "$tmp/telegram_ui.py"; rmdir "$tmp"' EXIT
 fetch() {
@@ -28,7 +28,7 @@ fetch() {
   curl -fsSL --retry 5 --retry-all-errors --max-time 120 --connect-timeout 15 --proto '=https' --proto-redir '=https' "$base/$file" -o "$tmp/$file"
   printf '%s  %s\n' "$digest" "$tmp/$file" | sha256sum --check
 }
-fetch glimmer-kawaii.sh c912164c7c182449a0d013f038825a7a53d9c3143c26efebef50df93299dd20d
+fetch glimmer-kawaii.sh ee72b00986ce061873f78ab851f57f7b9682055aa973e5f6393022f4146ab90e
 fetch telegram_ui.py c8ea749bbde789f459d5228edd1f55e06569289a36f46d674dc7e17a6e3484ee
 fetch bot.py 5c04228a241aab3b6310945cff6cd034db1bd8676da009f2ef6cc175cfcd31e5
 for name in glimmer-kawaii.sh telegram_ui.py bot.py; do

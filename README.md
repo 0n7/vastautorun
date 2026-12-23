@@ -4,6 +4,12 @@
 Все профили запускают Siphon с `--vision` для приёма изображений. Проверьте флаг командой `siphonctl status`. Для перехода со старой версии замените url и sha ниже в шаблоне Vast. Если обновляете установщик на работающем сервере, выполните `bash glimmer-kawaii.sh restart` после завершения активных запросов.
 
 
+## Готовый Siphon
+
+При чистой установке проверяется GitHub Releases hxyulin/siphon-engine, тег v0.3.1, архив siphon-v0.3.1-x86_64-unknown-linux-gnu.tar.gz. SHA-256 берётся из API GitHub вместе с метаданными релиза. Это предполагает доверие издателю. При отсутствии релиза или digest, ошибке загрузки, проверки версии, запуска или пробной генерации предусмотрена сборка из исходников 22976f2d8b69. Существующая локальная сборка имеет приоритет. При старте из кэша повторное скачивание пропускается. Режим виден через `siphonctl status`.
+
+Для своего готового файла укажите в приватном шаблоне `GLIMMER_BINARY` (абсолютный путь на томе или прямой HTTPS URL исполняемого файла без архива) и `GLIMMER_BINARY_SHA256` (64 строчные шестнадцатеричные цифры). Используйте только доверенную сборку для Linux x86_64 и RTX 5090. Получить сумму с рабочей машины можно командой `sha256sum /workspace/siphon-uncensored/engine/target/release/siphon`. Файл должен быть доступен новому инстансу. Для принудительной сборки при чистой установке задайте `GLIMMER_FORCE_SOURCE=1`.
+
 ## Запуск
 
 1. В приватном шаблоне выберите Jupyter + SSH. Откройте TCP 10100. Порт 18080 оставьте локальным.
@@ -19,8 +25,8 @@ nohup bash -c '
 set -eu
 umask 077
 cd /workspace
-url=https://raw.githubusercontent.com/0n7/vastautorun/f3348d92cfbc36317f7b3eb61118d236c399d9fd/onstart.sh
-sha=24a974e76c89e6b3a7089d2010241f0c0ed2c2c6ef3c6626f51b58fc67008397
+url=https://raw.githubusercontent.com/0n7/vastautorun/f32a5b91df0bf1ff1333881d05d18e09f9b66c38/onstart.sh
+sha=1197ffb0d6e9b92e0fb4d40be4a62e27f672cec8d104da7f5c7913939186d0ef
 f=/workspace/.glimmer-boot-$sha.sh
 if ! echo "$sha  $f" | sha256sum -c --status 2>/dev/null; then
   curl -fsSL --retry 5 --max-time 90 "$url" -o "$f.tmp"

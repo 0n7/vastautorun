@@ -14,7 +14,7 @@ PUBLIC = [('start','Панель Glimmer'),('status','Состояние инс�
 ADMIN = PUBLIC + [('config','Профили и лимиты'),('control','Управление моделью'),
                   ('bench','Тест скорости'),('rotate','Заменить ключ группы'),
                   ('demo','Предпросмотр панелей')]
-STEPS=('GPU и порты','Зависимости','Сборка Siphon','CUDA и NVRTC',
+STEPS=('GPU и порты','Зависимости','Установка Siphon','CUDA и NVRTC',
        'Веса и SHA-256','Запуск модели','Генерация','API и ключи')
 def duration(seconds):
     t=max(0,int(seconds))

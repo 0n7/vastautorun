@@ -23,7 +23,7 @@ fi
 cat > "$work/manager.tmp" <<'__SIPHON_PYTHON__'
 #!/usr/bin/python3
 # Muse Glimmer · Siphon · Linux / Vast.ai
-import argparse, asyncio, contextlib, datetime, fcntl, hashlib, hmac, ipaddress
+import tarfile, argparse, asyncio, contextlib, datetime, fcntl, hashlib, hmac, ipaddress
 import json, os, re, secrets, shutil, signal, socket, subprocess as sp, sys, tempfile
 import threading, time, urllib.error, urllib.request
 from pathlib import Path
@@ -196,6 +196,100 @@ def packages(env):
     if sp.call([PYTHON,'-I','-c','import tokenizers'],stderr=sp.DEVNULL):
         try:run(PYTHON,'-I','-m','pip','install','tokenizers>=0.20,<1',env=env)
         except RuntimeError:say('Оценка в процессе генерации недоступна. Точные итоги останутся.','221')
+PRE=CTL/'siphon-0.3.1-linux'
+SOURCE_BIN=BIN
+if PRE.is_file() and not SOURCE_BIN.is_file():BIN=PRE
+ASSET='siphon-v0.3.1-x86_64-unknown-linux-gnu'
+def digest_file(path):
+    h=hashlib.sha256()
+    with path.open('rb') as stream:
+        for chunk in iter(lambda:stream.read(1048576),b''):h.update(chunk)
+    return h.hexdigest()
+def prebuilt(env):
+    with tempfile.TemporaryDirectory(dir=CTL) as stage:
+        tmp=Path(stage)
+        exe=tmp/'siphon'
+        curl=['curl','-fsSL','--proto','=https','--proto-redir','=https','--connect-timeout','8']
+        custom=env.get('GLIMMER_BINARY','')
+        if custom:
+            expected=env.get('GLIMMER_BINARY_SHA256','')
+            if not re.fullmatch('[a-f0-9]{64}',expected):fail('Требуется GLIMMER_BINARY_SHA256')
+            if custom.startswith('https://'):
+                run(*curl,'--max-time','100','--max-filesize','536870912','-o',exe,custom,env=env)
+            elif Path(custom).is_absolute() and Path(custom).is_file():
+                shutil.copyfile(custom,exe)
+            else:fail('Нужен HTTPS URL или абсолютный путь')
+            if digest_file(exe)!=expected:fail('SHA-256 бинарника не совпал')
+        else:
+            url='https://api.github.com/repos/hxyulin/siphon-engine/releases/tags/v0.3.1'
+            meta=json.loads(command(curl+['--max-time','15',url],env=env,stderr=sp.DEVNULL))
+            if meta.get('tag_name')!='v0.3.1' or meta.get('draft') or meta.get('prerelease'):fail('Нет стабильного v0.3.1')
+            archive=tmp/'linux.tar.gz'
+            asset=next((a for a in meta['assets'] if a['name']==ASSET+'.tar.gz'),None)
+            if not asset or not re.fullmatch(r'sha256:[0-9a-f]{64}',asset.get('digest') or ''):fail('Нет архива с SHA-256')
+            url='https://github.com/hxyulin/siphon-engine/releases/download/v0.3.1/'+ASSET+'.tar.gz'
+            run(*curl,'--max-time','100','--max-filesize','268435456','-o',archive,url,env=env)
+            if 'sha256:'+digest_file(archive)!=asset['digest']:fail('SHA-256 архива не совпал')
+            with tarfile.open(archive,'r:gz') as tar:
+                entry=tar.getmember(ASSET+'/siphon')
+                if not entry.isfile() or not 0<entry.size<=536870912:fail('Ошибка формата бинарника')
+                with tar.extractfile(entry) as f, exe.open('xb') as out:shutil.copyfileobj(f,out)
+        exe.chmod(0o700)
+        os.replace(exe,PRE)
+def notice(msg):
+    phase(msg)
+    with LOG.open('a') as out:print(msg,file=out)
+    if os.getenv('GLIMMER_EVENTS')!='1':say(msg)
+def prepare_engine(env):
+    global BIN
+    if PRE.is_file() and listener(LOCAL) and BIN==PRE:return
+    if SOURCE_BIN.is_file() or env.get('GLIMMER_FORCE_SOURCE')=='1':
+        BIN=SOURCE_BIN
+        return build(env)
+    if PRE.is_file():
+        BIN=PRE
+        notice('Siphon · использую готовый файл из кэша')
+        return
+    notice('Siphon · проверяю готовый бинарник 0.3.1')
+    try:
+        prebuilt(env)
+    except (OSError,ValueError,KeyError,TypeError,AttributeError,EOFError,RuntimeError,sp.SubprocessError,tarfile.TarError) as e:
+        notice('Бинарник недоступен или отклонён ('+type(e).__name__+') · сборка из исходников')
+        BIN=SOURCE_BIN
+        return build(env)
+    BIN=PRE
+    notice('Siphon · SHA-256 проверен, сборка пропущена')
+def switch_source(env):
+    global BIN
+    if listener(LOCAL):fail('Локальный порт занят, автоматическая замена отменена')
+    notice('Готовый Siphon не прошёл проверку · сборка из исходников')
+    BIN=SOURCE_BIN
+    build(env)
+    PRE.unlink(missing_ok=True)
+def prepare_runtime(card,env):
+    try:cuda_env(card,True)
+    except (RuntimeError,OSError,sp.SubprocessError):
+        if BIN!=PRE:raise
+        switch_source(env)
+        cuda_env(card,True)
+def install_start(card,env):
+    if BIN!=PRE or listener(LOCAL):return start_model(card)
+    try:
+        fresh=start_model(card)
+    except (RuntimeError,OSError,ValueError,sp.SubprocessError):
+        if listener(LOCAL) or (int(card[3])<18500 and int(gpu()[3])<18500):raise
+    else:
+        if not fresh:return False
+        try:api(LOCAL,n=16,timeout=180)
+        except (RuntimeError,OSError,ValueError):
+            terminate(LOCAL,'siphon')
+        else:
+            notice('Готовый Siphon · тест генерации пройден')
+            return True
+    switch_source(env)
+    card=gpu()
+    cuda_env(card,True)
+    return start_model(card)
 def build(env):
     src=D/'engine'
     if not (src/'.git').is_dir():
@@ -986,7 +1080,7 @@ def role(port):
         bound=[row.split()[1].split(':')[0] for row in Path('/proc/net/tcp').read_text().splitlines()[1:]
                if row.split()[3]=='0A' and int(row.split()[1].split(':')[1],16)==LOCAL]
         if bound!=['0100007F']:return 'other',pid
-    if port==LOCAL and (p/'exe').resolve()==BIN.resolve() and 'serve' in cmd and str(D/MODEL) in cmd and str(D/DRAFT) in cmd:
+    if port==LOCAL and (p/'exe').resolve() in (SOURCE_BIN.resolve(),PRE.resolve()) and 'serve' in cmd and str(D/MODEL) in cmd and str(D/DRAFT) in cmd:
         if '--kv' in cmd and cmd[cmd.index('--kv')+1]=='nvfp4' and '--streams' in cmd and '--context' in cmd:
             return 'siphon',pid
     if port==PUBLIC:
@@ -1038,11 +1132,20 @@ def start_model(card):
         api(LOCAL)
         return False
     if kind:fail('Локальный порт занят')
+    if int(card[3])<18500:
+        phase('Ожидание освобождения VRAM')
+        for _ in range(30):
+            time.sleep(1)
+            card=gpu()
+            if int(card[3])>=18500:break
     if int(card[3])<18500:fail('Недостаточно свободной VRAM. Проверьте nvidia-smi и остановите прежнюю модель.')
     for name in (MODEL,DRAFT):
         if not (D/name/'.verified-revision').exists():fail('Сначала выполните install')
     env=cuda_env(card)
-    helptext=command([BIN,'serve','--help'],env=env)
+    if BIN==PRE:
+        version=command([BIN,'--version'],env=env,timeout=15)
+        if not re.search(r'(?<![.0-9])0\.3\.1(?![.0-9])',version):fail('Ожидается Siphon 0.3.1')
+    helptext=command([BIN,'serve','--help'],env=env,timeout=20)
     for f in ['--vision','--drafter','--kv','--streams','--context','--port']:
         if f not in helptext:fail('Отсутствует параметр '+f)
     cfg=config()
@@ -1176,6 +1279,7 @@ def main():
         show_address()
         return
     if a=='status':
+        say('Siphon · '+('готовый бинарник' if BIN==PRE else 'локальная сборка'))
         for port in [LOCAL,PUBLIC]:
             kind,pid=role(port)
             if kind=='siphon':
@@ -1215,10 +1319,10 @@ def main():
         elif not PROFILE.exists():write(PROFILE,json.dumps(setting()))
         env=system_env()
         with step('Ubuntu и изолированное окружение Python',2):packages(env)
-        with step('Siphon 0.3.1 · проверка или сборка через Pixi',3):
-            build(env)
+        with step('Siphon 0.3.1 · бинарник или сборка',3):
+            prepare_engine(env)
         with step('CUDA · NVRTC 13',4):
-            cuda_env(card,True)
+            prepare_runtime(card,env)
         (CTL/'transfer').unlink(missing_ok=True)
         with step('Uncensored NVFP4 и DFlash-2 · загрузка и SHA-256',5):
             if running:
@@ -1235,7 +1339,7 @@ def main():
         write(LAUNCH,'#!/bin/sh\nif [ "$#" = 0 ]; then set -- dashboard; fi\nexec /usr/bin/python3 -I '+str(CTL/'manager.py')+' "$@"\n',0o700)
     write(STATE,json.dumps(addr))
     with step('Siphon · NVFP4 KV · DFlash-2',6 if install else 0):
-        fresh=start_model(card)
+        fresh=install_start(card,env) if install else start_model(card)
     try:
         with step('Шлюз OpenAI · тест генерации и защита ключом',7 if install else 0):
             public_service()
